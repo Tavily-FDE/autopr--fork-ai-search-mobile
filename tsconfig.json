@@ -26,9 +26,4 @@
     "node_modules",
     "dist"
   ]
-  "expo": {
-    "ios": {
-      "deploymentTarget": "15.1"
-    }
-  }
 }

@@ -50,7 +50,7 @@ const config: ExpoConfig = {
   userInterfaceStyle: "automatic",
   newArchEnabled: true,
   ios: {
-    deploymentTarget: "15.1"
+    deploymentTarget: "15.1",
     supportsTablet: true,
     bundleIdentifier: env.iosBundleId,
     infoPlist: {

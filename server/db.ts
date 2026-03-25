@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
+import { eq, desc } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
-import { InsertUser, users } from "../drizzle/schema";
+import { InsertUser, users, searchHistory, InsertSearchHistory, savedResults, InsertSavedResult } from "../drizzle/schema";
 import { ENV } from "./_core/env";
 
 let _db: ReturnType<typeof drizzle> | null = null;
@@ -89,4 +89,70 @@ export async function getUserByOpenId(openId: string) {
   return result.length > 0 ? result[0] : undefined;
 }
 
-// TODO: add feature queries here as your schema grows.
+// Search History Functions
+export async function saveSearchHistory(data: InsertSearchHistory): Promise<number> {
+  const db = await getDb();
+  if (!db) {
+    throw new Error("Database not available");
+  }
+
+  const result = await db.insert(searchHistory).values(data);
+  return (result as any).insertId as number;
+}
+
+export async function getSearchHistory(userId: number, limit: number = 20) {
+  const db = await getDb();
+  if (!db) {
+    return [];
+  }
+
+  return db
+    .select()
+    .from(searchHistory)
+    .where(eq(searchHistory.userId, userId))
+    .orderBy(desc(searchHistory.createdAt))
+    .limit(limit);
+}
+
+export async function clearSearchHistory(userId: number) {
+  const db = await getDb();
+  if (!db) {
+    throw new Error("Database not available");
+  }
+
+  await db.delete(searchHistory).where(eq(searchHistory.userId, userId));
+}
+
+// Saved Results Functions
+export async function saveResult(data: InsertSavedResult): Promise<number> {
+  const db = await getDb();
+  if (!db) {
+    throw new Error("Database not available");
+  }
+
+  const result = await db.insert(savedResults).values(data);
+  return (result as any).insertId as number;
+}
+
+export async function getSavedResults(userId: number, limit: number = 50) {
+  const db = await getDb();
+  if (!db) {
+    return [];
+  }
+
+  return db
+    .select()
+    .from(savedResults)
+    .where(eq(savedResults.userId, userId))
+    .orderBy(desc(savedResults.createdAt))
+    .limit(limit);
+}
+
+export async function removeSavedResult(id: number) {
+  const db = await getDb();
+  if (!db) {
+    throw new Error("Database not available");
+  }
+
+  await db.delete(savedResults).where(eq(savedResults.id, id));
+}

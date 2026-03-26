@@ -132,7 +132,7 @@ const config: ExpoConfig = {
   },
   extra: {
     eas: {
-      projectId: "ai-search-mobile",
+      projectId: "e46aa1d1-bc03-4b2f-aa2d-c9b8b9827b44",
     },
   },
 };

@@ -49,7 +49,6 @@ const config: ExpoConfig = {
   userInterfaceStyle: "automatic",
   newArchEnabled: true,
   ios: {
-    deploymentTarget: "16.0",
     supportsTablet: true,
     bundleIdentifier: env.iosBundleId,
     infoPlist: {
@@ -122,7 +121,7 @@ const config: ExpoConfig = {
           minSdkVersion: 24,
         },
         ios: {
-          deploymentTarget: "16.0",
+          deploymentTarget: "15.1",
         },
       },
     ],

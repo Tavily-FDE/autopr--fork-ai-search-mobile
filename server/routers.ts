@@ -6,6 +6,150 @@ import { publicProcedure, router, protectedProcedure } from "./_core/trpc";
 import { invokeLLM } from "./_core/llm";
 import * as db from "./db";
 
+// Google Custom Search API configuration
+const GOOGLE_API_KEY = process.env.GOOGLE_API_KEY;
+const GOOGLE_SEARCH_ENGINE_ID = process.env.GOOGLE_SEARCH_ENGINE_ID;
+const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
+
+// Cache for search results (in-memory, can be replaced with Redis)
+const searchCache = new Map<string, { data: any; timestamp: number }>();
+const CACHE_DURATION = 60 * 60 * 1000; // 1 hour
+
+/**
+ * Perform a Google Custom Search API query
+ */
+async function googleSearch(query: string, limit: number = 10) {
+  if (!GOOGLE_API_KEY || !GOOGLE_SEARCH_ENGINE_ID) {
+    throw new Error("Google API credentials not configured");
+  }
+
+  const cacheKey = `google:${query}:${limit}`;
+  const cached = searchCache.get(cacheKey);
+
+  // Return cached results if available and fresh
+  if (cached && Date.now() - cached.timestamp < CACHE_DURATION) {
+    return cached.data;
+  }
+
+  try {
+    const url = new URL("https://www.googleapis.com/customsearch/v1");
+    url.searchParams.append("q", query);
+    url.searchParams.append("key", GOOGLE_API_KEY);
+    url.searchParams.append("cx", GOOGLE_SEARCH_ENGINE_ID);
+    url.searchParams.append("num", Math.min(limit, 10).toString());
+
+    const response = await fetch(url.toString());
+
+    if (!response.ok) {
+      throw new Error(`Google API error: ${response.statusText}`);
+    }
+
+    const data = await response.json();
+
+    // Transform Google results to our format
+    const results = (data.items || []).map((item: any) => ({
+      title: item.title,
+      url: item.link,
+      snippet: item.snippet,
+      source: new URL(item.link).hostname || "Unknown",
+      favicon: `https://www.google.com/s2/favicons?domain=${new URL(item.link).hostname}`,
+    }));
+
+    // Cache the results
+    searchCache.set(cacheKey, { data: results, timestamp: Date.now() });
+
+    return results;
+  } catch (error) {
+    console.error("Google Search API error:", error);
+    throw new Error("Failed to fetch search results from Google");
+  }
+}
+
+/**
+ * Generate AI answer using OpenAI
+ */
+async function generateAIAnswer(query: string, searchResults: any[]) {
+  if (!OPENAI_API_KEY) {
+    throw new Error("OpenAI API key not configured");
+  }
+
+  try {
+    // Prepare context from search results
+    const context = searchResults
+      .slice(0, 5)
+      .map((r: any) => `- ${r.title}: ${r.snippet}`)
+      .join("\n");
+
+    const response = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${OPENAI_API_KEY}`,
+      },
+      body: JSON.stringify({
+        model: "gpt-3.5-turbo",
+        messages: [
+          {
+            role: "system",
+            content:
+              "You are a helpful search assistant. Provide concise, accurate answers based on search results. Keep responses to 2-3 sentences. Be direct and informative.",
+          },
+          {
+            role: "user",
+            content: `Based on these search results:\n${context}\n\nProvide a brief answer to: ${query}`,
+          },
+        ],
+        temperature: 0.7,
+        max_tokens: 200,
+      }),
+    });
+
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(`OpenAI API error: ${error.error?.message || response.statusText}`);
+    }
+
+    const data = await response.json();
+    return data.choices[0]?.message?.content || "Unable to generate answer";
+  } catch (error) {
+    console.error("OpenAI API error:", error);
+    throw new Error("Failed to generate AI answer");
+  }
+}
+
+/**
+ * Get semantic embeddings for a query (using OpenAI embeddings)
+ */
+async function getEmbeddings(text: string) {
+  if (!OPENAI_API_KEY) {
+    throw new Error("OpenAI API key not configured");
+  }
+
+  try {
+    const response = await fetch("https://api.openai.com/v1/embeddings", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${OPENAI_API_KEY}`,
+      },
+      body: JSON.stringify({
+        model: "text-embedding-3-small",
+        input: text,
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`OpenAI Embeddings API error: ${response.statusText}`);
+    }
+
+    const data = await response.json();
+    return data.data[0]?.embedding || [];
+  } catch (error) {
+    console.error("OpenAI Embeddings API error:", error);
+    throw new Error("Failed to generate embeddings");
+  }
+}
+
 export const appRouter = router({
   system: systemRouter,
   auth: router({
@@ -29,51 +173,56 @@ export const appRouter = router({
       )
       .mutation(async ({ input }) => {
         try {
-          const mockResults = [
-            {
-              title: `Results for "${input.query}"`,
-              url: "https://example.com/result1",
-              snippet:
-                "This is a sample search result. In production, this would come from a real search API.",
-              source: "example.com",
-              favicon: "https://example.com/favicon.ico",
-            },
-            {
-              title: `More about ${input.query}`,
-              url: "https://example.com/result2",
-              snippet:
-                "Another search result with relevant information about your query.",
-              source: "example.com",
-              favicon: "https://example.com/favicon.ico",
-            },
-          ];
+          // Fetch real search results from Google
+          const results = await googleSearch(input.query, input.limit);
 
-          const aiResponse = await invokeLLM({
-            messages: [
-              {
-                role: "system",
-                content:
-                  "You are a helpful search assistant. Provide concise, accurate answers based on search queries. Keep responses to 2-3 sentences.",
-              },
-              {
-                role: "user",
-                content: `Provide a brief answer to this search query: ${input.query}`,
-              },
-            ],
-          });
-
-          const aiAnswer =
-            aiResponse.choices[0]?.message?.content || "Unable to generate answer";
+          // Generate AI answer based on search results
+          const aiAnswer = await generateAIAnswer(input.query, results);
 
           return {
             query: input.query,
             aiAnswer,
-            results: mockResults.slice(0, input.limit),
+            results: results.slice(0, input.limit),
             timestamp: new Date(),
           };
         } catch (error) {
           console.error("Search error:", error);
-          throw new Error("Failed to perform search");
+          throw new Error(
+            error instanceof Error ? error.message : "Failed to perform search"
+          );
+        }
+      }),
+
+    semantic: publicProcedure
+      .input(
+        z.object({
+          query: z.string().min(1).max(500),
+          limit: z.number().int().min(1).max(20).default(10),
+        })
+      )
+      .mutation(async ({ input }) => {
+        try {
+          // Get embeddings for semantic search
+          const queryEmbeddings = await getEmbeddings(input.query);
+
+          // For now, we'll use Google Search as the base and could enhance with vector DB
+          const results = await googleSearch(input.query, input.limit);
+
+          // Generate AI answer
+          const aiAnswer = await generateAIAnswer(input.query, results);
+
+          return {
+            query: input.query,
+            aiAnswer,
+            results,
+            embeddings: queryEmbeddings,
+            timestamp: new Date(),
+          };
+        } catch (error) {
+          console.error("Semantic search error:", error);
+          throw new Error(
+            error instanceof Error ? error.message : "Failed to perform semantic search"
+          );
         }
       }),
 
@@ -180,6 +329,17 @@ export const appRouter = router({
           throw new Error("Failed to remove saved result");
         }
       }),
+  }),
+
+  // Health check endpoint
+  health: publicProcedure.query(async () => {
+    const checks = {
+      googleApiConfigured: !!GOOGLE_API_KEY && !!GOOGLE_SEARCH_ENGINE_ID,
+      openaiConfigured: !!OPENAI_API_KEY,
+      timestamp: new Date(),
+    };
+
+    return checks;
   }),
 });
 

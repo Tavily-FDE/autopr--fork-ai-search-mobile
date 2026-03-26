@@ -18,12 +18,20 @@ const CACHE_DURATION = 60 * 60 * 1000; // 1 hour
 /**
  * Perform a Google Custom Search API query
  */
-async function googleSearch(query: string, limit: number = 10) {
+interface SearchOptions {
+  limit?: number;
+  dateRange?: "any" | "day" | "week" | "month" | "year";
+  contentType?: "all" | "news" | "images" | "videos" | "documents";
+  language?: string;
+}
+
+async function googleSearch(query: string, options: SearchOptions = {}) {
   if (!GOOGLE_API_KEY || !GOOGLE_SEARCH_ENGINE_ID) {
     throw new Error("Google API credentials not configured");
   }
 
-  const cacheKey = `google:${query}:${limit}`;
+  const { limit = 10, dateRange = "any", contentType = "all", language = "en" } = options;
+  const cacheKey = `google:${query}:${limit}:${dateRange}:${contentType}:${language}`;
   const cached = searchCache.get(cacheKey);
 
   // Return cached results if available and fresh
@@ -37,6 +45,22 @@ async function googleSearch(query: string, limit: number = 10) {
     url.searchParams.append("key", GOOGLE_API_KEY);
     url.searchParams.append("cx", GOOGLE_SEARCH_ENGINE_ID);
     url.searchParams.append("num", Math.min(limit, 10).toString());
+
+    // Add date range filter
+    if (dateRange !== "any") {
+      const dateFilters = {
+        day: "qdr:d",
+        week: "qdr:w",
+        month: "qdr:m",
+        year: "qdr:y",
+      };
+      url.searchParams.append("tbs", dateFilters[dateRange] || "");
+    }
+
+    // Add language filter
+    if (language && language !== "en") {
+      url.searchParams.append("lr", `lang_${language}`);
+    }
 
     const response = await fetch(url.toString());
 
@@ -169,12 +193,20 @@ export const appRouter = router({
         z.object({
           query: z.string().min(1).max(500),
           limit: z.number().int().min(1).max(20).default(10),
+          dateRange: z.enum(["any", "day", "week", "month", "year"]).default("any"),
+          contentType: z.enum(["all", "news", "images", "videos", "documents"]).default("all"),
+          language: z.string().default("en"),
         })
       )
       .mutation(async ({ input }) => {
         try {
-          // Fetch real search results from Google
-          const results = await googleSearch(input.query, input.limit);
+          // Fetch real search results from Google with filters
+          const results = await googleSearch(input.query, {
+            limit: input.limit,
+            dateRange: input.dateRange,
+            contentType: input.contentType,
+            language: input.language,
+          });
 
           // Generate AI answer based on search results
           const aiAnswer = await generateAIAnswer(input.query, results);
@@ -198,6 +230,9 @@ export const appRouter = router({
         z.object({
           query: z.string().min(1).max(500),
           limit: z.number().int().min(1).max(20).default(10),
+          dateRange: z.enum(["any", "day", "week", "month", "year"]).default("any"),
+          contentType: z.enum(["all", "news", "images", "videos", "documents"]).default("all"),
+          language: z.string().default("en"),
         })
       )
       .mutation(async ({ input }) => {
@@ -206,7 +241,12 @@ export const appRouter = router({
           const queryEmbeddings = await getEmbeddings(input.query);
 
           // For now, we'll use Google Search as the base and could enhance with vector DB
-          const results = await googleSearch(input.query, input.limit);
+          const results = await googleSearch(input.query, {
+            limit: input.limit,
+            dateRange: input.dateRange,
+            contentType: input.contentType,
+            language: input.language,
+          });
 
           // Generate AI answer
           const aiAnswer = await generateAIAnswer(input.query, results);

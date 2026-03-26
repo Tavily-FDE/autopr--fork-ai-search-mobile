@@ -13,9 +13,11 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { ScreenContainer } from "@/components/screen-container";
 import { useColors } from "@/hooks/use-colors";
 import { useAuth } from "@/hooks/use-auth";
+import { useVoiceSearch } from "@/hooks/use-voice-search";
 import { trpc } from "@/lib/trpc";
 import type { AppRouter } from "@/server/routers";
 import { SearchSkeleton } from "@/components/search-skeleton";
+import { SearchFiltersModal, SearchFiltersBadge, type SearchFilters } from "@/components/search-filters";
 
 interface SearchResult {
   title: string;
@@ -30,11 +32,19 @@ export default function SearchResultsScreen() {
   const router = useRouter();
   const { user, isAuthenticated } = useAuth();
   const { query } = useLocalSearchParams<{ query: string }>();
+  const voiceSearch = useVoiceSearch();
+  
   const [searchQuery, setSearchQuery] = useState(query || "");
   const [aiAnswer, setAiAnswer] = useState<string>("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [displayedQuery, setDisplayedQuery] = useState<string>("");
   const [error, setError] = useState<string>("");
+  const [showFilters, setShowFilters] = useState(false);
+  const [filters, setFilters] = useState<SearchFilters>({
+    dateRange: "any",
+    contentType: "all",
+    language: "en",
+  });
 
   const searchMutation = trpc.search.web.useMutation({
     onSuccess: (data) => {
@@ -45,12 +55,6 @@ export default function SearchResultsScreen() {
     onError: (err) => {
       console.error("Search error:", err);
       setError("Failed to perform search. Please try again.");
-    },
-  });
-
-  const saveResultMutation = trpc.results.save.useMutation({
-    onSuccess: () => {
-      console.log("Result saved successfully");
     },
   });
 
@@ -68,12 +72,38 @@ export default function SearchResultsScreen() {
     searchMutation.mutate({
       query: searchTerm,
       limit: 10,
+      dateRange: filters.dateRange,
+      contentType: filters.contentType,
+      language: filters.language,
     });
   };
 
   const handleSearch = () => {
     if (searchQuery.trim()) {
       performSearch(searchQuery);
+    }
+  };
+
+  const handleVoiceSearch = async () => {
+    if (voiceSearch.isListening) {
+      voiceSearch.stopListening();
+    } else {
+      await voiceSearch.startListening();
+      // In a real implementation, you'd use native speech recognition
+      // For now, this is a placeholder
+    }
+  };
+
+  const handleVoiceTranscript = (text: string) => {
+    setSearchQuery(text);
+    performSearch(text);
+  };
+
+  const handleFiltersChange = (newFilters: SearchFilters) => {
+    setFilters(newFilters);
+    // Re-run search with new filters
+    if (displayedQuery) {
+      performSearch(displayedQuery);
     }
   };
 
@@ -91,12 +121,12 @@ export default function SearchResultsScreen() {
       return;
     }
 
-    saveResultMutation.mutate({
-      title: item.title,
-      url: item.url,
-      snippet: item.snippet,
-      source: item.source,
-      favicon: item.favicon,
+    searchMutation.mutate({
+      query: searchQuery,
+      limit: 10,
+      dateRange: filters.dateRange,
+      contentType: filters.contentType,
+      language: filters.language,
     });
   };
 
@@ -128,7 +158,7 @@ export default function SearchResultsScreen() {
     <ScreenContainer className="bg-background">
       <ScrollView showsVerticalScrollIndicator={false}>
         <View className="px-4 py-4 gap-4">
-          {/* Search Bar */}
+          {/* Search Bar with Voice */}
           <View
             className="flex-row items-center gap-3 px-4 py-3 rounded-full border-2"
             style={{ borderColor: colors.border, backgroundColor: colors.surface }}
@@ -152,7 +182,31 @@ export default function SearchResultsScreen() {
                 <Text className="text-xl text-primary">🔍</Text>
               </TouchableOpacity>
             )}
+            <TouchableOpacity
+              onPress={handleVoiceSearch}
+              style={{
+                opacity: voiceSearch.isListening ? 0.6 : 1,
+              }}
+            >
+              <Text className="text-xl">{voiceSearch.isListening ? "🎤" : "🎙️"}</Text>
+            </TouchableOpacity>
           </View>
+
+          {/* Filter Button */}
+          <TouchableOpacity
+            onPress={() => setShowFilters(true)}
+            className="flex-row items-center justify-between p-3 rounded-lg"
+            style={{ backgroundColor: colors.surface }}
+          >
+            <View className="flex-row items-center gap-2">
+              <Text className="text-lg">⚙️</Text>
+              <Text className="font-semibold text-foreground">Filters</Text>
+            </View>
+            <Text className="text-muted">›</Text>
+          </TouchableOpacity>
+
+          {/* Active Filters Display */}
+          <SearchFiltersBadge filters={filters} />
 
           {/* Error State */}
           {error && (
@@ -213,6 +267,14 @@ export default function SearchResultsScreen() {
           )}
         </View>
       </ScrollView>
+
+      {/* Filters Modal */}
+      <SearchFiltersModal
+        filters={filters}
+        onFiltersChange={handleFiltersChange}
+        isVisible={showFilters}
+        onClose={() => setShowFilters(false)}
+      />
     </ScreenContainer>
   );
 }

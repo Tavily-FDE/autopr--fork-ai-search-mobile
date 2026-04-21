@@ -1,15 +1,29 @@
 import { z } from "zod";
 import { COOKIE_NAME } from "../shared/const.js";
 import { getSessionCookieOptions } from "./_core/cookies";
+import { ENV } from "./_core/env";
 import { systemRouter } from "./_core/systemRouter";
 import { publicProcedure, router, protectedProcedure } from "./_core/trpc";
 import { invokeLLM } from "./_core/llm";
 import * as db from "./db";
+import { tavily } from "@tavily/core";
 
 // Google Custom Search API configuration
 const GOOGLE_API_KEY = process.env.GOOGLE_API_KEY;
 const GOOGLE_SEARCH_ENGINE_ID = process.env.GOOGLE_SEARCH_ENGINE_ID;
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY;
+
+// Tavily client (lazily initialized)
+let tavilyClient: ReturnType<typeof tavily> | null = null;
+function getTavilyClient() {
+  if (!tavilyClient) {
+    if (!ENV.tavilyApiKey) {
+      throw new Error("Tavily API key not configured");
+    }
+    tavilyClient = tavily({ apiKey: ENV.tavilyApiKey });
+  }
+  return tavilyClient;
+}
 
 // Cache for search results (in-memory, can be replaced with Redis)
 const searchCache = new Map<string, { data: any; timestamp: number }>();
@@ -86,6 +100,61 @@ async function googleSearch(query: string, options: SearchOptions = {}) {
   } catch (error) {
     console.error("Google Search API error:", error);
     throw new Error("Failed to fetch search results from Google");
+  }
+}
+
+/**
+ * Perform a Tavily Search API query
+ */
+async function tavilySearch(query: string, options: SearchOptions = {}) {
+  const client = getTavilyClient();
+  const { limit = 10, dateRange = "any", contentType = "all" } = options;
+  const cacheKey = `tavily:${query}:${limit}:${dateRange}:${contentType}`;
+  const cached = searchCache.get(cacheKey);
+
+  if (cached && Date.now() - cached.timestamp < CACHE_DURATION) {
+    return cached.data;
+  }
+
+  try {
+    // Map contentType to Tavily topic
+    const topicMap: Record<string, "general" | "news"> = {
+      news: "news",
+    };
+    const topic = topicMap[contentType] || "general";
+
+    // Map dateRange to Tavily time_range
+    const timeRangeMap: Record<string, "day" | "week" | "month" | "year" | undefined> = {
+      day: "day",
+      week: "week",
+      month: "month",
+      year: "year",
+    };
+    const timeRange = dateRange !== "any" ? timeRangeMap[dateRange] : undefined;
+
+    const response = await client.search(query, {
+      maxResults: Math.min(limit, 20),
+      topic,
+      ...(timeRange ? { timeRange } : {}),
+      includeAnswer: true,
+    });
+
+    const results = (response.results || []).map((item) => ({
+      title: item.title,
+      url: item.url,
+      snippet: item.content,
+      source: new URL(item.url).hostname || "Unknown",
+      favicon: `https://www.google.com/s2/favicons?domain=${new URL(item.url).hostname}`,
+    }));
+
+    // Cache the results (include the answer for later use)
+    const cacheData = { results, tavilyAnswer: response.answer };
+    searchCache.set(cacheKey, { data: cacheData, timestamp: Date.now() });
+
+    return cacheData;
+  } catch (error) {
+    console.error("Tavily Search API error:", error);
+    throw new Error("Failed to fetch search results from Tavily");
   }
 }
 
@@ -200,16 +269,28 @@ export const appRouter = router({
       )
       .mutation(async ({ input }) => {
         try {
-          // Fetch real search results from Google with filters
-          const results = await googleSearch(input.query, {
-            limit: input.limit,
-            dateRange: input.dateRange,
-            contentType: input.contentType,
-            language: input.language,
-          });
+          let results: any[];
+          let aiAnswer: string;
 
-          // Generate AI answer based on search results
-          const aiAnswer = await generateAIAnswer(input.query, results);
+          if (ENV.searchProvider === "tavily") {
+            const tavilyData = await tavilySearch(input.query, {
+              limit: input.limit,
+              dateRange: input.dateRange,
+              contentType: input.contentType,
+              language: input.language,
+            });
+            results = tavilyData.results;
+            // Use Tavily's built-in answer if available, otherwise fall back to OpenAI
+            aiAnswer = tavilyData.tavilyAnswer || await generateAIAnswer(input.query, results);
+          } else {
+            results = await googleSearch(input.query, {
+              limit: input.limit,
+              dateRange: input.dateRange,
+              contentType: input.contentType,
+              language: input.language,
+            });
+            aiAnswer = await generateAIAnswer(input.query, results);
+          }
 
           return {
             query: input.query,
@@ -240,16 +321,27 @@ export const appRouter = router({
           // Get embeddings for semantic search
           const queryEmbeddings = await getEmbeddings(input.query);
 
-          // For now, we'll use Google Search as the base and could enhance with vector DB
-          const results = await googleSearch(input.query, {
-            limit: input.limit,
-            dateRange: input.dateRange,
-            contentType: input.contentType,
-            language: input.language,
-          });
+          let results: any[];
+          let aiAnswer: string;
 
-          // Generate AI answer
-          const aiAnswer = await generateAIAnswer(input.query, results);
+          if (ENV.searchProvider === "tavily") {
+            const tavilyData = await tavilySearch(input.query, {
+              limit: input.limit,
+              dateRange: input.dateRange,
+              contentType: input.contentType,
+              language: input.language,
+            });
+            results = tavilyData.results;
+            aiAnswer = tavilyData.tavilyAnswer || await generateAIAnswer(input.query, results);
+          } else {
+            results = await googleSearch(input.query, {
+              limit: input.limit,
+              dateRange: input.dateRange,
+              contentType: input.contentType,
+              language: input.language,
+            });
+            aiAnswer = await generateAIAnswer(input.query, results);
+          }
 
           return {
             query: input.query,
@@ -376,6 +468,8 @@ export const appRouter = router({
     const checks = {
       googleApiConfigured: !!GOOGLE_API_KEY && !!GOOGLE_SEARCH_ENGINE_ID,
       openaiConfigured: !!OPENAI_API_KEY,
+      tavilyConfigured: !!ENV.tavilyApiKey,
+      searchProvider: ENV.searchProvider,
       timestamp: new Date(),
     };
 
